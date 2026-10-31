@@ -1,3 +1,8 @@
+<h2 align="center">
+
+**注意**   当前仓库版本是**为 BrandNV1**专门修改而得的为面板商提供的ToolDelta框架，如你是普通用户请移步原仓库
+
+</h2>
 <h1 align="center">ToolDelta - Bot Plugin Loader</h1>
 
 <p align="center">
