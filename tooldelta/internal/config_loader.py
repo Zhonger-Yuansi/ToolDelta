@@ -50,16 +50,17 @@ class ConfigLoader:
         try:
             # 读取配置文件
             cfgs = cfg.get_cfg("ToolDelta基本配置.json", tooldelta_cfg.LAUNCH_CFG_STD)
-            self.launcherMode = (
-                int(outer_launch_args.get("launcherMode", "0") or "0")
-                or cfgs["启动器启动模式(请不要手动更改此项, 改为0可重置)"]
+            fateark_mode = next(
+                i
+                for i, (_, launcher_class) in enumerate(LAUNCHERS_SHOWN, start=1)
+                if launcher_class is FrameFateArk
             )
+            self.launcherMode = fateark_mode
             self.plugin_market_url = cfgs["插件市场源"]
             fmts.logger.switch_logger(cfgs["是否记录日志"])
-            if self.launcherMode != 0 and self.launcherMode not in range(
-                1, len(LAUNCHERS_SHOWN) + 1
-            ):
-                raise cfg.ConfigError("你不该随意修改启动器模式，现在赶紧把它改回 0 吧")
+            if cfgs["启动器启动模式(请不要手动更改此项, 改为0可重置)"] != fateark_mode:
+                cfgs["启动器启动模式(请不要手动更改此项, 改为0可重置)"] = fateark_mode
+                cfg.write_default_cfg_file("ToolDelta基本配置.json", cfgs, True)
         except cfg.ConfigError as err:
             # 配置文件有误
             r = self.upgrade_cfg()
@@ -90,21 +91,7 @@ class ConfigLoader:
             if raw_url != cfgs["插件市场源"]:
                 cfgs["插件市场源"] = raw_url
                 cfg.write_default_cfg_file("ToolDelta基本配置.json", cfgs, True)
-        # 每个启动器框架的单独启动配置之前
-        if self.launcherMode == 0:
-            fmts.print_inf("请选择启动器启动模式 (之后可在 ToolDelta 启动配置更改):")
-            for i, (launcher_name, _) in enumerate(LAUNCHERS_SHOWN):
-                fmts.print_inf(f" {i + 1} - {launcher_name}")
-            while True:
-                try:
-                    ch = int(input(fmts.fmt_info("请选择：", "§f 输入 ")))
-                    if ch not in range(1, len(LAUNCHERS_SHOWN) + 1):
-                        raise ValueError
-                    cfgs["启动器启动模式(请不要手动更改此项, 改为0可重置)"] = ch
-                    break
-                except ValueError:
-                    fmts.print_err("输入不合法，或者是不在范围内，请重新输入")
-            cfg.write_default_cfg_file("ToolDelta基本配置.json", cfgs, True)
+        # 当前版本固定使用 FateArk 接入点，不再显示启动器选择菜单。
         section: int = cfgs["启动器启动模式(请不要手动更改此项, 改为0可重置)"]
         launcher = LAUNCHERS_SHOWN[section - 1][1]()
         launcher_type = type(launcher)
