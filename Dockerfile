@@ -1,15 +1,15 @@
-
 FROM python:3.12-slim
+
 ENV TZ=Asia/Shanghai
 ENV PYTHONPATH=/app
 
 WORKDIR /app
-
 COPY . /app/
 
 RUN pip3 config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple
 
-RUN apt-get update && \
+RUN sed -i 's|http://deb.debian.org/|https://mirrors.tuna.tsinghua.edu.cn/|g' /etc/apt/sources.list.d/debian.sources && \
+    apt-get update && \
     apt-get install -y --no-install-recommends g++ zlib1g-dev && \
     rm -rf /var/lib/apt/lists/*
 
