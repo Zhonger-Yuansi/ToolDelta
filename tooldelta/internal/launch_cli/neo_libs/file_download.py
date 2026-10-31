@@ -4,8 +4,6 @@ import os
 from pathlib import Path
 import platform
 import brotli
-import requests
-
 from ....constants.tooldelta_cli import TDDEPENDENCY_REPO_RAW, TOOLDELTA_BIN_PATH
 from ....utils import fmts, urlmethod, sys_args
 
@@ -15,9 +13,7 @@ def download_libs() -> bool:
     if "no-download-libs" in sys_args.sys_args_to_dict():
         fmts.print_war("将不会进行依赖库的下载和检测更新。")
         return True
-    mirror_src, depen_url = get_github_content_url(
-        urlmethod.get_global_github_src_url() + "/https://raw.githubusercontent.com"
-    )
+    mirror_src, depen_url = get_github_content_url("")
     require_depen = get_required_dependencies(mirror_src)[0]
     sys_info_fmt = get_system_info()
     source_dict = require_depen.get(sys_info_fmt)
@@ -44,9 +40,7 @@ def download_neomg() -> bool:
         fmts.print_war("将不会进行NeOmega的下载和检测更新。")
         return True
     download_libs()
-    mirror_src, _ = get_github_content_url(
-        urlmethod.get_global_github_src_url() + "/https://raw.githubusercontent.com"
-    )
+    mirror_src, _ = get_github_content_url("")
     require_depen = get_required_dependencies(mirror_src)[1]
     sys_info_fmt = get_system_info()
     source_dict = require_depen[sys_info_fmt][0]
@@ -82,17 +76,17 @@ def download_neomg() -> bool:
 
 
 def get_github_content_url(url: str) -> tuple[str, str]:
-    mirror_src = url + "/ToolDelta-Basic/ToolDelta/main"
-    depen_url = url + f"/{TDDEPENDENCY_REPO_RAW}/main"
+    mirror_src = "https://raw.githubusercontent.com/ToolDelta-Basic/ToolDelta/main"
+    depen_url = f"https://raw.githubusercontent.com/{TDDEPENDENCY_REPO_RAW}/main"
     return mirror_src, depen_url
 
 
 def get_required_dependencies(mirror_src: str) -> tuple[dict, dict]:
     try:
-        resp1 = requests.get(f"{mirror_src}/require_files.json", timeout=5)
+        resp1 = urlmethod.github_get(f"{mirror_src}/require_files.json", timeout=5)
         resp1.raise_for_status()
         require_depen = resp1.json()["NeOmega"]
-        resp2 = requests.get(f"{mirror_src}/neomega_files.json", timeout=5)
+        resp2 = urlmethod.github_get(f"{mirror_src}/neomega_files.json", timeout=5)
         resp2.raise_for_status()
         require_neomega = resp2.json()
     except Exception as err:
@@ -115,7 +109,7 @@ def get_system_info() -> str:
 
 
 def get_remote_commit(depen_url: str) -> str:
-    return requests.get(f"{depen_url}/commit", timeout=5).text
+    return urlmethod.github_get(f"{depen_url}/commit", timeout=5).text
 
 
 def check_commit_file(commit_file_path: Path, commit_remote: str) -> bool:
@@ -148,7 +142,7 @@ def write_commit_file(commit_file_path: Path, commit_remote: str):
 
 
 def get_file_hash(hash_url: str) -> str:
-    return requests.get(f"{hash_url}", timeout=5).text.replace("\n", "")
+    return urlmethod.github_get(f"{hash_url}", timeout=5).text.replace("\n", "")
 
 
 def calculate_file_hash(file_path: Path, algorithm: str = "md5") -> str:

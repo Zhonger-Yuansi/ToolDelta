@@ -4,7 +4,7 @@ import requests
 from typing import TYPE_CHECKING
 from ..auths import fblike_sign_login
 from ..constants import tooldelta_cfg, tooldelta_cli
-from ..utils import cfg, urlmethod, sys_args, fbtokenFix, if_token, fmts
+from ..utils import cfg, sys_args, fbtokenFix, if_token, fmts
 from .launch_cli import (
     FrameNeOmegaLauncher,
     FrameNeOmgAccessPoint,
@@ -68,17 +68,28 @@ class ConfigLoader:
             else:
                 fmts.print_err(f"ToolDelta 基本配置有误，需要更正：{err}")
             raise SystemExit from err
-        # 配置全局 GitHub 镜像 URL
-        if cfgs["全局GitHub镜像"] == "":
-            cfgs["全局GitHub镜像"] = urlmethod.get_fastest_github_mirror()
-            if cfgs["插件市场源"] == "":
-                cfgs["插件市场源"] = (
-                    cfgs["全局GitHub镜像"]
-                    + "/https://raw.githubusercontent.com/ToolDelta-Basic/PluginMarket/main"
-                )
+        # GitHub 镜像由统一请求层并发选择，不再在首次启动时测速。
+        if cfgs["插件市场源"] == "":
+            cfgs["插件市场源"] = (
+                "https://raw.githubusercontent.com/ToolDelta-Basic/PluginMarket/main"
+            )
             cfg.write_default_cfg_file("ToolDelta基本配置.json", cfgs, True)
-        urlmethod.set_global_github_src_url(cfgs["全局GitHub镜像"])
-
+        elif cfgs["插件市场源"].startswith(
+            tuple(
+                mirror + "https://"
+                for mirror in (
+                    *tooldelta_cli.ALL_AVAILABLE_GITHUB_MIRRORS,
+                    "https://ghproxy.net/",
+                    "https://github.tooldelta.top/",
+                )
+            )
+        ):
+            raw_url = "https://raw.githubusercontent.com/" + cfgs["插件市场源"].split(
+                "https://raw.githubusercontent.com/", 1
+            )[1]
+            if raw_url != cfgs["插件市场源"]:
+                cfgs["插件市场源"] = raw_url
+                cfg.write_default_cfg_file("ToolDelta基本配置.json", cfgs, True)
         # 每个启动器框架的单独启动配置之前
         if self.launcherMode == 0:
             fmts.print_inf("请选择启动器启动模式 (之后可在 ToolDelta 启动配置更改):")

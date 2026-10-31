@@ -1,10 +1,8 @@
 import asyncio
 import os
 import platform
-import requests
-
 from ....constants.tooldelta_cli import TDDEPENDENCY_REPO, TOOLDELTA_BIN_PATH
-from ....utils import fmts
+from ....utils import fmts, urlmethod
 from ....utils.urlmethod import download_file_urls, get_newest_dependency_commit
 
 
@@ -40,8 +38,8 @@ def get_fateark_dependency_libs(mirror_src: str) -> list[str]:
     else:
         sys_machine = arch_map.get(sys_machine, sys_machine)
     try:
-        url = f"{mirror_src}/https://raw.githubusercontent.com/ToolDelta-Basic/ToolDelta/main/require_files.json"
-        resp = requests.get(url, timeout=5)
+        url = "https://raw.githubusercontent.com/ToolDelta-Basic/ToolDelta/main/require_files.json"
+        resp = urlmethod.github_get(url, timeout=5)
         resp.raise_for_status()
         require_depends: dict[str, list[str]] = resp.json()["FateArk"]
     except (Exception, KeyError) as err:
@@ -74,7 +72,7 @@ def check_update(mirror_src: str):
     newest_commit = get_newest_dependency_commit(mirror_src)
     if newest_commit != commit:
         fmts.print_inf("正在下载最新的 FateArk 接入点依赖项..")
-        dependency_mir_url = mirror_src + "/" + TDDEPENDENCY_REPO + "/main"
+        dependency_mir_url = TDDEPENDENCY_REPO + "/main"
         download_fateark_dependency_libs(
             dependency_mir_url, get_fateark_dependency_libs(mirror_src)
         )

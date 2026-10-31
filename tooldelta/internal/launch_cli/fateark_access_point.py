@@ -22,7 +22,7 @@ class FrameFateArk(StandardFrame):
 
     def init(self) -> None:
         if "no-download-libs" not in sys_args.sys_args_to_dict().keys():
-            fateark_utils.check_update(urlmethod.get_global_github_src_url())
+            fateark_utils.check_update("")
 
     def set_launch_data(
         self, serverNumber: int | str, password: str, fbToken: str, auth_server_url: str

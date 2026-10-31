@@ -41,7 +41,7 @@ def unfold_directory_dict(dirs: FILETREE, base_path: str = "", sep: str = "/"):
 
 def get_json_from_url(url: str):
     try:
-        resp = requests.get(url, timeout=5)
+        resp = urlmethod.github_get(url, timeout=5)
         resp.raise_for_status()
         return resp.json()
     except requests.RequestException as exc:
@@ -322,7 +322,7 @@ class PluginMarket:
     # 从插件市场获取单个整合包数据
     def get_package_data_from_market(self, name: str) -> PluginsPackage:
         target_data_url = url_join(self.plugin_market_content_url, name, "datas.json")
-        resp = requests.get(target_data_url)
+        resp = urlmethod.github_get(target_data_url, timeout=5)
         resp.raise_for_status()
         content = resp.json()
         return PluginsPackage(name, content)
@@ -555,7 +555,7 @@ class PluginMarket:
             )
             input()
             return
-        resp = requests.get(url)
+        resp = urlmethod.github_get(url, timeout=5)
         if resp.status_code != 200:
             fmts.clean_print("§c无法获取插件文档")
             return

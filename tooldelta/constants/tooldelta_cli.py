@@ -71,10 +71,12 @@ AUTH_SERVERS = [
 "验证服务器列表"
 
 ALL_AVAILABLE_GITHUB_MIRRORS = (
-    "https://ghproxy.net",
-    "https://ghfast.top",
-    "https://gh-proxy.com",
-    "https://github.tooldelta.top",
+    "https://hub.glowp.xyz/",
+    "https://gh-proxy.com/",
+    "https://ghfast.top/",
+    "https://github.chenc.dev/",
+    "https://hub.ilatency.com/",
+    "https://www.gh-proxy.cn/github/",
 )
 
 TOOLDELTA_PLUGIN_PATH = Path("插件文件")

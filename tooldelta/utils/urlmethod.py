@@ -2,7 +2,7 @@
 
 import asyncio
 import os
-import re
+import random
 import shutil
 import socket
 import tempfile
@@ -10,55 +10,63 @@ import time
 import aiohttp
 import anyio
 import requests
-import pyspeedtest
 from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from colorama import Fore, Style
 from tqdm.asyncio import tqdm
 
-from ..constants.tooldelta_cli import (
-    TDREPO_URL,
-    TDDEPENDENCY_REPO_RAW,
-    ALL_AVAILABLE_GITHUB_MIRRORS,
-)
+from ..constants.tooldelta_cli import ALL_AVAILABLE_GITHUB_MIRRORS, TDDEPENDENCY_REPO_RAW
 from ..version import get_tool_delta_version
 from . import fmts
 
-GGithubSrcURL = ""
-GPluginMarketURL = ""
+def github_mirror_urls(url: str) -> tuple[str, ...]:
+    """Return mirror URLs for a GitHub URL, or the URL itself for other hosts."""
+    for mirror in ALL_AVAILABLE_GITHUB_MIRRORS:
+        legacy_prefix = mirror + "https://"
+        if url.startswith(legacy_prefix):
+            url = "https://" + url[len(legacy_prefix) :]
+            break
+    if url.startswith((
+        "https://raw.githubusercontent.com/",
+        "https://github.com/",
+        "https://api.github.com/",
+    )):
+        return tuple(mirror + url for mirror in ALL_AVAILABLE_GITHUB_MIRRORS)
+    return (url,)
 
 
-def set_global_github_src_url(url: str):
-    global GGithubSrcURL
-    GGithubSrcURL = url
+def github_get(url: str, **kwargs) -> requests.Response:
+    """Fetch a URL, racing supported GitHub mirrors and returning the first valid response."""
+    urls = github_mirror_urls(url)
+    if len(urls) == 1:
+        response = requests.get(url, **kwargs)
+        response.raise_for_status()
+        return response
 
-
-def get_global_github_src_url():
-    return GGithubSrcURL or "https://mirror.ghproxy.com"
-
-
-def get_fastest_github_mirror():
-    MAX_TIMEOUT = 5
-    if (
-        input(fmts.fmt_info("是否自行输入 GitHub 镜像源, 否则自动选择(y/n): "))
-        .strip()
-        .lower()
-        == "y"
-    ):
-        return input(fmts.fmt_info("请输入 GitHub 镜像源: "))
-    fmts.print_inf(f"正在对各 GitHub 镜像进行测速 (最多需要 {MAX_TIMEOUT}s) ...")
-    res = test_site_latency(
-        ALL_AVAILABLE_GITHUB_MIRRORS,
-        timeout=MAX_TIMEOUT,
-    )
-    if res == []:
-        mirrors_fmt = "\n\t".join(ALL_AVAILABLE_GITHUB_MIRRORS)
-        fmts.print_err(f"所有 GitHub 镜像均无法连接: \n\t{mirrors_fmt}")
-        raise SystemExit
-    else:
-        fmts.print_suc(f"检测完成: 将使用 {(site := res[0][0])}")
-    return site
-    # return "https://github.tooldelta.top"
+    errors: list[str] = []
+    for _ in range(3):
+        candidates = random.sample(urls, min(3, len(urls)))
+        executor = ThreadPoolExecutor(max_workers=len(candidates))
+        futures = {
+            executor.submit(requests.get, candidate, **kwargs): candidate
+            for candidate in candidates
+        }
+        try:
+            pending = set(futures)
+            while pending:
+                done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                for future in done:
+                    try:
+                        response = future.result()
+                        response.raise_for_status()
+                        for other in pending:
+                            other.cancel()
+                        return response
+                    except Exception as err:
+                        errors.append(f"{futures[future]}: {err}")
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+    raise requests.RequestException("所有 GitHub 镜像请求均失败: " + "; ".join(errors))
 
 
 async def download_file_urls(download_url2dst: list[tuple[str, Path]]) -> None:
@@ -73,14 +81,12 @@ async def download_file_urls(download_url2dst: list[tuple[str, Path]]) -> None:
     Returns:
         None
     """
-    Http_Ok = 200
-
     async def download_file(
         session: aiohttp.ClientSession,
         url: str,
         i: int,
         file_path: Path,
-    ) -> tqdm:
+    ) -> None:
         """
         从给定的URL下载单个文件到指定的目标路径。
 
@@ -101,66 +107,121 @@ async def download_file_urls(download_url2dst: list[tuple[str, Path]]) -> None:
                 total=0,
                 unit="MB",
                 unit_scale=True,
-                bar_format="{desc} {n:.2f}MB/{total:.2f}MB",
+                bar_format="{desc}",
                 position=i,
             )
             try:
                 async with sem:
-                    async with session.get(url) as response:
-                        if response.status == Http_Ok:
-                            filename = url.split("/")[-1]
-                            total_size = int(response.headers.get("content-length", 0))
-                            total_size_mb = total_size / (1024 * 1024)  # 转换为 MB
-                            progress_bar.reset(total=total_size_mb)
-
-                            progress_bar.set_description_str(
-                                f"• Downloading {Fore.CYAN}{filename}{Style.RESET_ALL}: {Fore.YELLOW}In Progress...{Style.RESET_ALL}"
-                            )
-                            downloaded = 0
-
-                            # 同目录临时文件保证替换在同一文件系统内完成。
-                            fd, temp_name = tempfile.mkstemp(
-                                dir=file_path.parent,
-                                prefix=f".{file_path.name}.",
-                                suffix=".tmp",
-                            )
-                            temp_path = Path(temp_name)
-                            try:
-                                os.close(fd)
-                                async with await anyio.open_file(temp_path, "wb") as f:
-                                    async for chunk in response.content.iter_chunked(1024):
-                                        await f.write(chunk)
-                                        downloaded += len(chunk)
-                                        progress_bar.update(
-                                            len(chunk) / (1024 * 1024)
-                                        )  # 更新进度为 MB
-                                os.replace(temp_path, file_path)
-                            finally:
-                                temp_path.unlink(missing_ok=True)
-
-                            progress_bar.set_description_str(
-                                f"• Downloading {Fore.CYAN}{filename}{Style.RESET_ALL}: {Fore.GREEN}Succeed{Style.RESET_ALL}"
-                            )
-                            progress_bar.bar_format = "{desc}"  # 只显示描述
-                            progress_bar.refresh()
-                        else:
-                            progress_bar.set_description_str(
-                                f"• Downloading {Fore.CYAN}{url.split('/')[-1]}{Style.RESET_ALL}: {Fore.RED}Failed (HTTP {response.status}){Style.RESET_ALL}"
-                            )
-                            progress_bar.bar_format = "{desc}"  # 只显示描述
-                            progress_bar.refresh()
+                    errors: list[Exception] = []
+                    for attempt in range(3):
+                        progress_bar.reset(total=0)
+                        progress_bar.set_description_str(
+                            f"• Downloading {Fore.CYAN}{url.split('/')[-1]}{Style.RESET_ALL}: {Fore.YELLOW}Attempt {attempt + 1}/3...{Style.RESET_ALL}"
+                        )
+                        mirror_urls = github_mirror_urls(url)
+                        candidates = random.sample(mirror_urls, min(3, len(mirror_urls)))
+                        bytes_received = dict.fromkeys(candidates, 0)
+                        task_urls = {
+                            asyncio.create_task(
+                                download_candidate(
+                                    session, candidate, file_path, bytes_received
+                                )
+                            ): candidate
+                            for candidate in candidates
+                        }
+                        pending = set(task_urls)
+                        started_at = time.monotonic()
+                        try:
+                            while pending:
+                                done, pending = await asyncio.wait(
+                                    pending,
+                                    timeout=max(0, 3 - (time.monotonic() - started_at)),
+                                    return_when=asyncio.FIRST_COMPLETED,
+                                )
+                                for task in done:
+                                    try:
+                                        temp_path = task.result()
+                                        os.replace(temp_path, file_path)
+                                        progress_bar.set_description_str(
+                                            f"• Downloading {Fore.CYAN}{url.split('/')[-1]}{Style.RESET_ALL}: {Fore.GREEN}Succeed{Style.RESET_ALL}"
+                                        )
+                                        progress_bar.bar_format = "{desc}"
+                                        progress_bar.refresh()
+                                        return
+                                    except Exception as err:
+                                        errors.append(err)
+                                if time.monotonic() - started_at >= 3 and pending:
+                                    winner = max(
+                                        pending, key=lambda task: bytes_received[task_urls[task]]
+                                    )
+                                    for task in pending:
+                                        if task is not winner:
+                                            task.cancel()
+                                    result = await asyncio.gather(winner, return_exceptions=True)
+                                    if isinstance(result[0], Path):
+                                        os.replace(result[0], file_path)
+                                        progress_bar.set_description_str(
+                                            f"• Downloading {Fore.CYAN}{url.split('/')[-1]}{Style.RESET_ALL}: {Fore.GREEN}Succeed{Style.RESET_ALL}"
+                                        )
+                                        progress_bar.bar_format = "{desc}"
+                                        progress_bar.refresh()
+                                        return
+                                    errors.append(result[0])
+                                    break
+                        finally:
+                            for task in task_urls:
+                                task.cancel()
+                            results = await asyncio.gather(*task_urls, return_exceptions=True)
+                            for result in results:
+                                if isinstance(result, Path):
+                                    result.unlink(missing_ok=True)
+                        if attempt < 2:
+                            await asyncio.sleep(attempt + 1)
+                    raise RuntimeError(
+                        f"文件下载失败，已重试 3 轮: {url}: {errors[-1] if errors else 'no response'}"
+                    )
+            except BaseException:
+                progress_bar.set_description_str(
+                    f"• Downloading {Fore.CYAN}{url.split('/')[-1]}{Style.RESET_ALL}: {Fore.RED}Failed{Style.RESET_ALL}"
+                )
+                progress_bar.bar_format = "{desc}"
+                progress_bar.refresh()
+                raise
             finally:
                 progress_bar.close()
-            return progress_bar
 
-    sem = asyncio.Semaphore(6)  # 限制同时进行的下载任务数量为4
+    async def download_candidate(
+        session: aiohttp.ClientSession,
+        url: str,
+        file_path: Path,
+        bytes_received: dict[str, int],
+    ) -> Path:
+        fd, temp_name = tempfile.mkstemp(
+            dir=file_path.parent, prefix=f".{file_path.name}.", suffix=".tmp"
+        )
+        temp_path = Path(temp_name)
+        try:
+            os.close(fd)
+            async with session.get(url) as response:
+                response.raise_for_status()
+                async with await anyio.open_file(temp_path, "wb") as f:
+                    async for chunk in response.content.iter_chunked(64 * 1024):
+                        await f.write(chunk)
+                        bytes_received[url] += len(chunk)
+            return temp_path
+        except BaseException:
+            temp_path.unlink(missing_ok=True)
+            raise
+
+    sem = asyncio.Semaphore(6)  # 限制同时进行的文件任务数量
     sem2 = asyncio.Semaphore(10)  # 只显示 10 个下载任务
 
-    async with aiohttp.ClientSession() as session:
+    timeout = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=30)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
         tasks: list[asyncio.Task] = []
 
         for i, (url, dst) in enumerate(download_url2dst):
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            dst.parent.mkdir(parents=True, exist_ok=True)
             task: asyncio.Task = asyncio.create_task(
                 download_file(session, url, i, dst)
             )
@@ -370,59 +431,6 @@ def download_unknown_file(url: str, save_dir: str) -> None:
     download_file_singlethreaded(url, save_dir)
 
 
-def test_site_latency(urls: tuple[str, ...], timeout: float) -> list[tuple[str, float]]:
-    """测试网站延迟
-
-    Args:
-        Da (dict): 包含 URL 和镜像 URL 的字典: {"url": ..., "m}
-
-    Returns:
-        list: 按延迟排序的 URL 和延迟时间的元组列表
-    """
-    tmp_speed: dict[str, float] = {}
-    executor = ThreadPoolExecutor()
-    try:
-        futures = {executor.submit(measure_latencyt, url, timeout): url for url in urls}
-        try:
-            for future in as_completed(futures, timeout=timeout):
-                url = futures[future]
-                try:
-                    latency = future.result(timeout=timeout)
-                    tmp_speed[url] = latency
-                except Exception as e:
-                    fmts.print_war(f"{url} 测速失败: {e}")
-        except Exception as e:
-            fmts.print_war(f"一些网址的结果测速失败: {e}")
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)
-    return sorted(tmp_speed.items(), key=lambda x: x[1])
-
-
-def measure_latencyt(url: str, timeout: float) -> float:
-    """测量延迟
-
-    Args:
-        url (str): 网址
-
-    Raises:
-        ValueError: 无效的网址
-
-    Returns:
-        float: 延迟时间
-    """
-    try:
-        # 提取域名
-        domain = re.search(r"(?<=http[s]://)[.\w-]*(:\d{1,8})?((?=/)|(?!/))", url)
-        if isinstance(domain, type(None)):  # 如果没有匹配到域名
-            raise ValueError("Invalid URL")
-        st = pyspeedtest.SpeedTest(domain.group())  # 传入域名
-        download_speed = st.download()
-        return download_speed
-    except Exception as e:
-        fmts.print_war(f"Error measuring latency for {url}: {e}")
-    return -1.0  # 返回 -
-
-
 def get_free_port(start: int = 2000, end: int = 65535) -> int:
     """获取空闲端口号
 
@@ -449,8 +457,8 @@ def get_free_port(start: int = 2000, end: int = 65535) -> int:
 def check_update() -> None:
     """检查更新"""
     try:
-        resp = requests.get(
-            f"{TDREPO_URL}/releases/latest",
+        resp = github_get(
+            "https://api.github.com/repos/ToolDelta-Basic/ToolDelta/releases/latest",
             timeout=5,
         )
         resp.raise_for_status()
@@ -474,7 +482,5 @@ def get_newest_dependency_commit(mirror_src: str) -> str:
     Args:
         mirror_src (str): like "https://ghproxy.com"
     """
-    return requests.get(
-        mirror_src
-        + f"/https://raw.githubusercontent.com/{TDDEPENDENCY_REPO_RAW}/main/commit"
-    ).text
+    url = f"https://raw.githubusercontent.com/{TDDEPENDENCY_REPO_RAW}/main/commit"
+    return github_get(url, timeout=10).text
